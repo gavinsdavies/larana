@@ -8,6 +8,7 @@ cet_make_library(SOURCE
   AlgoSlidingWindow.cxx
   AlgoThreshold.cxx
   OpHitAlg.cxx
+  OpHitFinderAlg.cxx
   OpticalRecoException.cxx
   PMTPedestalBase.cxx
   PMTPulseRecoBase.cxx

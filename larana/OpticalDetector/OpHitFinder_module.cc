@@ -11,7 +11,7 @@
 // LArSoft includes
 #include "larana/OpticalDetector/IHitAlgoMakerTool.h"
 #include "larana/OpticalDetector/IPedAlgoMakerTool.h"
-#include "larana/OpticalDetector/OpHitFinder/OpHitAlg.h"
+#include "larana/OpticalDetector/OpHitFinder/OpHitFinderAlg.h"
 #include "larana/OpticalDetector/OpHitFinder/PMTPedestalBase.h"
 #include "larana/OpticalDetector/OpHitFinder/PMTPulseRecoBase.h"
 #include "larana/OpticalDetector/OpHitFinder/PulseRecoManager.h"
@@ -32,15 +32,20 @@
 #include "art/Framework/Principal/Handle.h"
 #include "art/Utilities/make_tool.h"
 #include "canvas/Utilities/Exception.h"
+#include "canvas/Utilities/InputTag.h"
 #include "fhiclcpp/ParameterSet.h"
 #include "messagefacility/MessageLogger/MessageLogger.h"
 
 // ROOT includes
 
 // C++ Includes
+#include <cassert>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace {
 
@@ -176,9 +181,9 @@ namespace opdet {
     std::unique_ptr<pmtana::PMTPulseRecoBase> const fThreshAlg;
     std::unique_ptr<pmtana::PMTPedestalBase> const fPedAlg;
 
-    float fHitThreshold;
+    // Filled in the constructor body, where the original order of the FHiCL lookups is kept.
+    OpHitFinderConfig fHitConfig;
     unsigned int fMaxOpChannel;
-    bool fUseStartTime, fTimeStampIsRelative;
 
     calib::IPhotonCalibrator const* fCalib = nullptr;
   };
@@ -201,14 +206,14 @@ namespace opdet {
     fInputModule = pset.get<std::string>("InputModule");
     fGenModule = pset.get<std::string>("GenModule");
     fInputLabels = pset.get<std::vector<std::string>>("InputLabels");
-    fUseStartTime = pset.get<bool>("UseStartTime", false);
-    fTimeStampIsRelative = pset.get<bool>("TimeStampIsRelative", false);
+    fHitConfig.useStartTime = pset.get<bool>("UseStartTime", false);
+    fHitConfig.timeStampIsRelative = pset.get<bool>("TimeStampIsRelative", false);
 
     for (auto const& ch :
          pset.get<std::vector<unsigned int>>("ChannelMasks", std::vector<unsigned int>()))
       fChannelMasks.insert(ch);
 
-    fHitThreshold = pset.get<float>("HitThreshold");
+    fHitConfig.hitThreshold = pset.get<float>("HitThreshold");
     bool useCalibrator = pset.get<bool>("UseCalibrator", false);
 
     fMaxOpChannel = art::ServiceHandle<geo::WireReadout const>()->Get().MaxOpChannel();
@@ -246,74 +251,45 @@ namespace opdet {
   //----------------------------------------------------------------------------
   void OpHitFinder::produce(art::Event& evt)
   {
-    // These is the storage pointer we will put in the event
-    std::unique_ptr<std::vector<recob::OpHit>> HitPtr(new std::vector<recob::OpHit>);
+    using Waveforms_t = std::vector<raw::OpDetWaveform>;
 
     auto const& wireReadoutGeom = art::ServiceHandle<geo::WireReadout const>()->Get();
     auto const clock_data =
       art::ServiceHandle<detinfo::DetectorClocksService const>()->DataFor(evt);
     auto const& calibrator(*fCalib);
-    //
-    // Get the pulses from the event
-    //
+    auto findHits = [&](Waveforms_t const& waveforms) {
+      return FindOpHits(fHitConfig,
+                        waveforms,
+                        wireReadoutGeom,
+                        clock_data,
+                        calibrator,
+                        fPulseRecoMgr,
+                        *fThreshAlg);
+    };
 
-    // Load pulses into WaveformVector
+    std::vector<recob::OpHit> hits;
+
     if (fChannelMasks.empty() && fInputLabels.size() < 2) {
-      art::Handle<std::vector<raw::OpDetWaveform>> wfHandle;
-      if (fInputLabels.empty())
-        evt.getByLabel(fInputModule, wfHandle);
-      else
-        evt.getByLabel(fInputModule, fInputLabels.front(), wfHandle);
+      // One collection: use it in place. Only without a label is InputModule parsed as a tag.
+      art::InputTag const tag = fInputLabels.empty() ?
+                                  art::InputTag{fInputModule} :
+                                  art::InputTag{fInputModule, fInputLabels.front()};
+      auto const wfHandle = evt.getHandle<Waveforms_t>(tag);
       assert(wfHandle.isValid());
-      RunHitFinder(*wfHandle,
-                   *HitPtr,
-                   fPulseRecoMgr,
-                   *fThreshAlg,
-                   wireReadoutGeom,
-                   fHitThreshold,
-                   clock_data,
-                   calibrator,
-                   fUseStartTime,
-                   fTimeStampIsRelative);
+      hits = findHits(*wfHandle);
     }
     else {
-
-      // Reserve a large enough array
-      int totalsize = 0;
-      for (auto label : fInputLabels) {
-        art::Handle<std::vector<raw::OpDetWaveform>> wfHandle;
-        evt.getByLabel(fInputModule, label, wfHandle);
+      std::vector<Waveforms_t const*> collections;
+      for (auto const& label : fInputLabels) {
+        auto const wfHandle = evt.getHandle<Waveforms_t>(art::InputTag{fInputModule, label});
         if (!wfHandle.isValid()) continue; // Skip non-existent collections
-        totalsize += wfHandle->size();
+        collections.push_back(wfHandle.product());
       }
-
-      std::vector<raw::OpDetWaveform> WaveformVector;
-      WaveformVector.reserve(totalsize);
-
-      for (auto label : fInputLabels) {
-        art::Handle<std::vector<raw::OpDetWaveform>> wfHandle;
-        evt.getByLabel(fInputModule, label, wfHandle);
-        if (!wfHandle.isValid()) continue; // Skip non-existent collections
-
-        for (auto const& wf : *wfHandle) {
-          if (fChannelMasks.find(wf.ChannelNumber()) != fChannelMasks.end()) continue;
-          WaveformVector.push_back(wf);
-        }
-      }
-
-      RunHitFinder(WaveformVector,
-                   *HitPtr,
-                   fPulseRecoMgr,
-                   *fThreshAlg,
-                   wireReadoutGeom,
-                   fHitThreshold,
-                   clock_data,
-                   calibrator,
-                   fUseStartTime,
-                   fTimeStampIsRelative);
+      hits = findHits(SelectWaveforms(collections, fChannelMasks));
     }
+
     // Store results into the event
-    evt.put(std::move(HitPtr));
+    evt.put(std::make_unique<std::vector<recob::OpHit>>(std::move(hits)));
   }
 
 } // namespace opdet
