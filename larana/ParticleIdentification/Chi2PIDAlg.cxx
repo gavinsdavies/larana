@@ -12,44 +12,17 @@
 #include "lardataobj/AnalysisBase/ParticleID.h"
 
 // ROOT includes
-#include "TFile.h"
 #include "TMath.h"
 #include "TProfile.h"
 
-// Framework includes
-#include "canvas/Persistency/Common/Ptr.h"
-#include "cetlib/search_path.h"
-#include "fhiclcpp/ParameterSet.h"
-#include "lardata/Utilities/GeometryUtilities.h"
-
 #include "cetlib/pow.h"
+#include "cetlib_except/exception.h"
 
 //------------------------------------------------------------------------------
-pid::Chi2PIDAlg::Chi2PIDAlg(fhicl::ParameterSet const& pset)
-{
-  fTemplateFile = pset.get<std::string>("TemplateFile");
-  fUseMedian = pset.get<bool>("UseMedian");
-  fMaximumPIDA = pset.get_if_present<double>("MaximumPIDA");
-  //fCalorimetryModuleLabel = pset.get< std::string >("CalorimetryModuleLabel");
-
-  cet::search_path sp("FW_SEARCH_PATH");
-
-  if (!sp.find_file(fTemplateFile, fROOTfile))
-    throw cet::exception("Chi2ParticleID") << "cannot find the root template file: \n"
-                                           << fTemplateFile << "\n bail ungracefully.\n";
-  TFile* file = TFile::Open(fROOTfile.c_str());
-  dedx_range_pro = (TProfile*)file->Get("dedx_range_pro");
-  dedx_range_ka = (TProfile*)file->Get("dedx_range_ka");
-  dedx_range_pi = (TProfile*)file->Get("dedx_range_pi");
-  dedx_range_mu = (TProfile*)file->Get("dedx_range_mu");
-
-  //  std::cout<<"Chi2PIDAlg configuration:"<<std::endl;
-  //  std::cout<<"Template file: "<<fROOTfile<<std::endl;
-  //  std::cout<<"fUseMedian: "<<fUseMedian<<std::endl;
-}
+pid::Chi2PIDAlg::Chi2PIDAlg(Chi2PIDConfig const& config) : fConfig{config} {}
 
 //------------------------------------------------------------------------------
-std::bitset<8> pid::Chi2PIDAlg::GetBitset(geo::PlaneID planeID)
+std::bitset<8> pid::Chi2PIDAlg::GetBitset(geo::PlaneID planeID) const
 {
 
   std::bitset<8> thisBitset;
@@ -60,16 +33,20 @@ std::bitset<8> pid::Chi2PIDAlg::GetBitset(geo::PlaneID planeID)
 }
 
 //------------------------------------------------------------------------------
-anab::ParticleID pid::Chi2PIDAlg::DoParticleID(
-  const std::vector<art::Ptr<anab::Calorimetry>>& calos)
+anab::ParticleID pid::Chi2PIDAlg::DoParticleID(std::vector<anab::Calorimetry const*> const& calos,
+                                               Chi2PIDTemplates const& templates) const
 {
+  TProfile* dedx_range_pro = templates.dedx_range_pro;
+  TProfile* dedx_range_ka = templates.dedx_range_ka;
+  TProfile* dedx_range_pi = templates.dedx_range_pi;
+  TProfile* dedx_range_mu = templates.dedx_range_mu;
 
   std::vector<anab::sParticleIDAlgScores> AlgScoresVec;
   geo::PlaneID plid;
 
   for (size_t i_calo = 0; i_calo < calos.size(); i_calo++) {
 
-    art::Ptr<anab::Calorimetry> calo = calos.at(i_calo);
+    anab::Calorimetry const* calo = calos.at(i_calo);
     if (i_calo == 0)
       plid = calo->PlaneID();
     else if (plid != calo->PlaneID())
@@ -93,7 +70,7 @@ anab::ParticleID pid::Chi2PIDAlg::DoParticleID(
       if (trkdedx[i] > 1000) continue; //protect against large pulse height
       if (trkres[i] < 30) {            // pida is evaluated over the last 30 cm
         double PIDAi = trkdedx[i] * pow(trkres[i], 0.42);
-        if (fMaximumPIDA && PIDAi > *fMaximumPIDA) continue;
+        if (fConfig.maximumPIDA && PIDAi > *fConfig.maximumPIDA) continue;
         PIDA += PIDAi;
         vpida.push_back(PIDAi);
         used_trkres++;
@@ -202,7 +179,7 @@ anab::ParticleID pid::Chi2PIDAlg::DoParticleID(
 
     //if (trkdedx.size()) pidOut.fPIDA = PIDA/trkdedx.size();
     if (used_trkres > 0) {
-      if (fUseMedian) {
+      if (fConfig.useMedian) {
         pida_median.fAlgName = "PIDA_median";
         pida_median.fVariableType = anab::kPIDA;
         pida_median.fTrackDir = anab::kForward;

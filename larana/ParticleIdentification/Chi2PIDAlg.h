@@ -10,12 +10,7 @@
 
 #include <bitset>
 #include <optional>
-#include <string>
-
-namespace fhicl {
-  class ParameterSet;
-}
-#include "canvas/Persistency/Common/Ptr.h"
+#include <vector>
 
 #include "larcoreobj/SimpleTypesAndConstants/geo_types.h"
 
@@ -28,29 +23,39 @@ namespace anab {
 
 namespace pid {
 
-  class Chi2PIDAlg {
+  /// Settings of the algorithm. The caller sets every member; there are no defaults here.
+  struct Chi2PIDConfig {
+    bool useMedian;                    ///< report the median PIDA (true) or the mean (false)
+    std::optional<double> maximumPIDA; ///< if set, skip points with a larger PIDA value
+  };
 
-  public:
-    Chi2PIDAlg(fhicl::ParameterSet const& pset);
-
-    /**
-     * Helper function to go from geo::PlaneID to a bitset
-     */
-    std::bitset<8> GetBitset(geo::PlaneID planeID);
-
-    anab::ParticleID DoParticleID(const std::vector<art::Ptr<anab::Calorimetry>>& calo);
-
-  private:
-    std::string fTemplateFile;
-    bool fUseMedian;
-    std::optional<double> fMaximumPIDA;
-    //std::string fCalorimetryModuleLabel;
-    std::string fROOTfile;
-
+  /**
+   * dE/dx versus residual range templates. The caller owns the profiles and keeps them alive.
+   * They are not const because TProfile::FindBin is not: do not share them between threads.
+   */
+  struct Chi2PIDTemplates {
     TProfile* dedx_range_pro; ///< proton template
     TProfile* dedx_range_ka;  ///< kaon template
     TProfile* dedx_range_pi;  ///< pion template
     TProfile* dedx_range_mu;  ///< muon template
+  };
+
+  class Chi2PIDAlg {
+
+  public:
+    explicit Chi2PIDAlg(Chi2PIDConfig const& config);
+
+    /**
+     * Helper function to go from geo::PlaneID to a bitset
+     */
+    std::bitset<8> GetBitset(geo::PlaneID planeID) const;
+
+    /// Scores of one track. All calorimetry objects must be on the same plane.
+    anab::ParticleID DoParticleID(std::vector<anab::Calorimetry const*> const& calos,
+                                  Chi2PIDTemplates const& templates) const;
+
+  private:
+    Chi2PIDConfig fConfig;
 
   }; //
 } // namespace

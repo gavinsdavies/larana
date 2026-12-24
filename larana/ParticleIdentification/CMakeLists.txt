@@ -42,6 +42,11 @@ cet_build_plugin(Chi2ParticleID art::EDProducer
   art::Framework_Principal
   canvas::canvas
   fhiclcpp::fhiclcpp
+  cetlib::cetlib
+  cetlib_except::cetlib_except
+  ROOT::Core
+  ROOT::Hist
+  ROOT::RIO
 )
 
 cet_build_plugin(LikelihoodParticleID art::EDProducer
